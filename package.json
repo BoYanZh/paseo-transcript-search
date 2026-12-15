@@ -1,7 +1,7 @@
 {
   "name": "paseo-transcript-search",
   "version": "1.1.0",
-  "description": "Search text across active and archived Paseo session transcripts.",
+  "description": "Search active and archived Paseo session transcripts across every connected host.",
   "scripts": {
     "typecheck": "tsc --noEmit",
     "verify": "npm run typecheck && node --test test/*.test.mjs && node --test --experimental-strip-types agent-tools.test.mjs && node --test native-tools.test.mjs && node --test scripts/release-notes.test.mjs && node --test display-feed.test.mjs && paseo-kit vendor --check settings-feed-client client/settings-feed && paseo-kit vendor --check settings-feed-server server/settings-feed"
