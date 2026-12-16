@@ -56,3 +56,12 @@ This repository is public, and so is everything built from it: npm packages, rel
 - Index-status queries and host-identity retries pause while the app is hidden. Web document visibility lives in `client/web.ts`; `client/use-app-visible.ts` handles native AppState and releases listeners when a screen or installation unmounts.
 
 - Display settings use the kit subscription feed, with a one-minute read only while unavailable. Release the feed on unload. Vendored settings-feed modules must match the pinned kit; edit the kit first.
+
+## Screenshots
+
+Screenshots live in one place, so nobody has to hunt for them and nothing stray ships in the package.
+
+- **README and listing images** (cover, plugin page media, release-note images): `docs/media/`, shipped in the package.
+- **Every other screenshot** (PR evidence, before/after pairs, review renders): `docs/screenshots/<topic>/`, not in
+  package.json `files`. Never `docs/pr/`, `docs/evidence/`, `.github/pr-media/` or a new folder per feature.
+- Both use synthetic data only (see above).
