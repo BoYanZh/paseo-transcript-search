@@ -12,6 +12,7 @@ import {
   mapWithConcurrency,
   resolveWorkspace,
 } from "./census";
+import { segmentCjk } from "./fts-query";
 import { type IndexHandle, type IndexUnavailableReason, META_COLUMNS, closeIndex, openIndex } from "./index-db";
 import { PARSE_CAP, classifyLine, isInjectedUserText } from "./snippets";
 import { type TranscriptFile, resolveTranscripts } from "./transcripts";
@@ -409,7 +410,7 @@ function metadataDocument(
 function upsertMetadata(agent: AgentRecord, workspace: WorkspaceRecord | null, project: ProjectRecord | null): void {
   if (!handle || !statements) return;
   const doc = metadataDocument(agent, workspace, project);
-  const values = META_COLUMNS.map((column) => doc[column]);
+  const values = META_COLUMNS.map((column) => segmentCjk(doc[column]));
   const hash = createHash("sha1").update(JSON.stringify(values)).digest("hex");
   const existing = statements.selectAgentHash.get(agent.id) as { meta_hash: string } | undefined;
   if (existing?.meta_hash === hash) return;
@@ -490,7 +491,7 @@ async function indexFile(job: Job): Promise<void> {
 
   const insertBatch = () => {
     for (const chunk of batch) {
-      sql.insertChunk.run(chunk.text, file.agentId, row.id, chunk.line, chunk.role, chunk.ts);
+      sql.insertChunk.run(segmentCjk(chunk.text), file.agentId, row.id, chunk.line, chunk.role, chunk.ts);
     }
     batch = [];
     batchBytes = 0;

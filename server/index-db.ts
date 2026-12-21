@@ -17,7 +17,7 @@ import { paseoHome } from "./paseo-home";
  * database at another version is deleted and rebuilt from the transcripts, which is the only way
  * a file already consumed to EOF under the old rules gets read again.
  */
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 const LOG_PREFIX = "[agents-history]";
 const BUSY_TIMEOUT_MS = 5_000;
 
