@@ -87,6 +87,10 @@ interface Statements {
   finishFile: StatementSync;
   failFile: StatementSync;
   deleteChunksOfFile: StatementSync;
+  deleteLinesOfFile: StatementSync;
+  deleteLineRowsOfFile: StatementSync;
+  insertLineRow: StatementSync;
+  insertLine: StatementSync;
   deleteFile: StatementSync;
   insertChunk: StatementSync;
   selectAgentHash: StatementSync;
@@ -105,6 +109,13 @@ interface PendingChunk {
   line: number;
   role: string;
   ts: string | null;
+}
+
+interface PendingLine {
+  text: string;
+  line: number;
+  offset: number;
+  length: number;
 }
 
 let handle: IndexHandle | null = null;
@@ -144,6 +155,10 @@ function prepare(db: IndexHandle["db"]): Statements {
     ),
     failFile: db.prepare("UPDATE files SET error = ? WHERE id = ?"),
     deleteChunksOfFile: db.prepare("DELETE FROM chunks WHERE file_id = ?"),
+    deleteLinesOfFile: db.prepare("DELETE FROM lines WHERE rowid IN (SELECT id FROM line_rows WHERE file_id = ?)"),
+    deleteLineRowsOfFile: db.prepare("DELETE FROM line_rows WHERE file_id = ?"),
+    insertLineRow: db.prepare("INSERT INTO line_rows (file_id, line, byte_offset, byte_length) VALUES (?, ?, ?, ?)"),
+    insertLine: db.prepare("INSERT INTO lines (rowid, text) VALUES (?, ?)"),
     deleteFile: db.prepare("DELETE FROM files WHERE id = ?"),
     insertChunk: db.prepare("INSERT INTO chunks (text, agent_id, file_id, line, role, ts) VALUES (?, ?, ?, ?, ?, ?)"),
     selectAgentHash: db.prepare("SELECT meta_hash FROM agents WHERE id = ?"),
@@ -154,7 +169,8 @@ function prepare(db: IndexHandle["db"]): Statements {
     ),
     selectAgents: db.prepare("SELECT id FROM agents"),
     deleteAgent: db.prepare("DELETE FROM agents WHERE id = ?"),
-    countChunks: db.prepare("SELECT COUNT(*) AS count FROM chunks"),
+    // Counting the FTS table scans all of it; each file already knows how many chunks it holds.
+    countChunks: db.prepare("SELECT COALESCE(SUM(chunk_count), 0) AS count FROM files"),
     fileTotals: db.prepare(
       "SELECT COUNT(*) AS total, SUM(CASE WHEN indexed_at IS NOT NULL AND error IS NULL THEN 1 ELSE 0 END) AS done FROM files",
     ),
@@ -339,6 +355,8 @@ async function runOnce(reason: string): Promise<void> {
     jobs.push({ file, row, size, mtimeMs, headHash, rebuild });
   }
   rows.clear();
+  // The newest transcripts are the likeliest to be searched for, so a first build covers them first.
+  jobs.sort((a, b) => b.mtimeMs - a.mtimeMs);
 
   state = "indexing";
   counters.totalFiles = planned.size;
@@ -366,7 +384,7 @@ async function runOnce(reason: string): Promise<void> {
   try {
     for (const row of sql.selectFiles.all() as unknown as FileRow[]) {
       if (planned.has(row.path)) continue;
-      sql.deleteChunksOfFile.run(row.id);
+      deleteRowsOfFile(sql, row.id);
       sql.deleteFile.run(row.id);
     }
     for (const entry of sql.selectAgents.all() as unknown as { id: string }[]) {
@@ -385,6 +403,12 @@ async function runOnce(reason: string): Promise<void> {
       `${LOG_PREFIX} index sync (${reason}): ${touched} of ${jobs.length} files updated, ${counters.chunks} messages indexed, ${Date.now() - startedAt} ms`,
     );
   }
+}
+
+function deleteRowsOfFile(sql: Statements, fileId: number): void {
+  sql.deleteChunksOfFile.run(fileId);
+  sql.deleteLinesOfFile.run(fileId);
+  sql.deleteLineRowsOfFile.run(fileId);
 }
 
 function metadataDocument(
@@ -468,7 +492,7 @@ async function indexFile(job: Job): Promise<void> {
   if (job.rebuild) {
     db.exec("BEGIN");
     try {
-      sql.deleteChunksOfFile.run(row.id);
+      deleteRowsOfFile(sql, row.id);
       sql.resetFile.run(row.id);
       db.exec("COMMIT");
     } catch (error) {
@@ -485,6 +509,7 @@ async function indexFile(job: Job): Promise<void> {
   let chunkCount = row.chunk_count;
   const ring: string[] = [];
   let batch: PendingChunk[] = [];
+  let lineBatch: PendingLine[] = [];
   let batchBytes = 0;
   let batchLines = 0;
   let batchStartedAt = Date.now();
@@ -494,6 +519,11 @@ async function indexFile(job: Job): Promise<void> {
       sql.insertChunk.run(segmentCjk(chunk.text), file.agentId, row.id, chunk.line, chunk.role, chunk.ts);
     }
     batch = [];
+    for (const entry of lineBatch) {
+      const { lastInsertRowid } = sql.insertLineRow.run(row.id, entry.line, entry.offset, entry.length);
+      sql.insertLine.run(lastInsertRowid, segmentCjk(entry.text));
+    }
+    lineBatch = [];
     batchBytes = 0;
     batchLines = 0;
     batchStartedAt = Date.now();
@@ -511,13 +541,16 @@ async function indexFile(job: Job): Promise<void> {
     }
   };
 
-  const handleLine = (raw: Buffer, lineNumber: number) => {
+  const handleLine = (raw: Buffer, lineNumber: number, lineOffset: number) => {
     const line = raw.toString("utf8");
     if (!mightHoldMessage(line, file.provider)) return;
     const extracted = classifyLine(line, file.provider);
-    if (!extracted || (extracted.role !== "user" && extracted.role !== "assistant")) return;
+    if (!extracted) return;
     const text = extracted.text.trim();
     if (text.length === 0) return;
+    // Every role goes to `lines`, so an error string in a tool's output is found as fast as speech.
+    lineBatch.push({ text, line: lineNumber, offset: lineOffset, length: raw.length });
+    if (extracted.role !== "user" && extracted.role !== "assistant") return;
     // Injected context (system notes, tool manifests) is wrapped in a tag; nobody typed it.
     if (extracted.role === "user" && isInjectedUserText(file.provider, text)) return;
     const key = `${extracted.role} ${text}`;
@@ -566,7 +599,7 @@ async function indexFile(job: Job): Promise<void> {
         lineCount += 1;
         if (!dropping) {
           pending.push(view.subarray(start, newline));
-          handleLine(pending.length === 1 ? (pending[0] as Buffer) : Buffer.concat(pending), lineCount);
+          handleLine(pending.length === 1 ? (pending[0] as Buffer) : Buffer.concat(pending), lineCount, offset);
         }
         const lineBytes = pendingBytes + (newline - start) + 1;
         pending = [];
