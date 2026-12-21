@@ -5,6 +5,7 @@ import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { build } from "esbuild";
+import { DatabaseSync } from "node:sqlite";
 
 const require = createRequire(import.meta.url);
 
@@ -147,4 +148,67 @@ test("highlight and indexedWordPatterns match CJK mid-sentence and Latin sandwic
   const patterns = indexedWordPatterns("重试 webhook");
   assert.equal(patterns.every((re) => re.test("检查webhook重试")), true);
   assert.equal(patterns.every((re) => re.test("重新配置测试 webhook")), false);
+});
+
+test("CJK phrase highlights and name matches follow FTS across token separators", async () => {
+  const { segmentCjk, buildMatchExpression, tokenizeQuery } = await load("server/fts-query.ts");
+  const { segments, indexedWordPatterns } = await load("shared/highlight.ts");
+  const db = new DatabaseSync(":memory:");
+  db.exec("CREATE VIRTUAL TABLE docs USING fts5(text, tokenize='porter unicode61')");
+  try {
+    for (const [query, text] of [["重-试", "重试"], ["--重试", "重试"], ["webhook.重试", "webhook重试"], ["重试", "重\n试"], ["重试", "重 试"], ["重试", "重-试"], ["重试web", "重试 webhooks"], ["webhook重试", "webhook 重试"], ["テスト", "テ ス ト"], ["배포", "배 포"], ["𠮷野", "𠮷野"]]) {
+      db.exec("DELETE FROM docs");
+      db.prepare("INSERT INTO docs VALUES (?)").run(segmentCjk(text));
+      const expression = buildMatchExpression(tokenizeQuery(query), { operator: "AND", prefixLast: true });
+      assert.equal(db.prepare("SELECT count(*) AS count FROM docs WHERE docs MATCH ?").get(expression).count, 1);
+      assert.deepEqual(marked(segments(text, { query, ranked: true, regex: false, caseSensitive: false })), [text], `${query} marks the same phrase that FTS matched`);
+      assert.equal(indexedWordPatterns(query).every(re => re.test(text)), true, `${query} also matches a title`);
+    }
+    assert.deepEqual(marked(segments("重 试", { query: "重试", ranked: false, regex: false, caseSensitive: false })), [], "grep highlights still require the literal phrase");
+    assert.equal(indexedWordPatterns("重试").every(re => re.test("重新试")), false);
+    assert.equal(indexedWordPatterns("web-hook").every(re => re.test("webhook")), false, "Latin tokens still need a separator");
+  } finally { db.close(); }
+});
+
+test("a version2 cache is rebuilt from unchanged transcripts with CJK tokenization", async () => {
+  const root = await mkdtemp(join(tmpdir(), "paseo-cjk-migrate-"));
+  const keys = ["PASEO_HOME", "PASEO_AGENTS_HISTORY_DB", "CLAUDE_CONFIG_DIR", "CODEX_HOME"];
+  const previous = Object.fromEntries(keys.map(key => [key, process.env[key]]));
+  let stop;
+  try {
+    process.env.PASEO_HOME = join(root, "paseo");
+    process.env.PASEO_AGENTS_HISTORY_DB = join(root, "old.sqlite");
+    process.env.CLAUDE_CONFIG_DIR = join(root, "claude");
+    process.env.CODEX_HOME = join(root, "codex");
+    const agents = join(process.env.PASEO_HOME, "agents", "fixture");
+    const transcripts = join(process.env.CLAUDE_CONFIG_DIR, "projects", "-fixture");
+    await mkdir(agents, { recursive: true }); await mkdir(transcripts, { recursive: true });
+    await writeFile(join(agents, "old.json"), JSON.stringify({ id: "old", provider: "claude", cwd: "/fixture", createdAt: "2026-10-01T00:00:00Z", persistence: { sessionId: "old" } }));
+    const text = "请检查重试机制";
+    await writeFile(join(transcripts, "old.jsonl"), JSON.stringify({ type: "user", message: { role: "user", content: text } }) + "\n");
+    const old = new DatabaseSync(process.env.PASEO_AGENTS_HISTORY_DB);
+    old.exec("PRAGMA user_version=2; CREATE VIRTUAL TABLE old_chunks USING fts5(text,tokenize='porter unicode61')");
+    old.prepare("INSERT INTO old_chunks VALUES (?)").run(text);
+    assert.equal(old.prepare("SELECT count(*) AS count FROM old_chunks WHERE old_chunks MATCH ?").get('"重试"').count, 0);
+    old.close();
+    const indexer = await load("server/indexer.ts"); stop = indexer.stopIndexer;
+    const { rankedSearch } = await load("server/ranked-search.ts");
+    const handle = indexer.getIndexHandle(); assert.ok(handle);
+    assert.equal(handle.db.prepare("PRAGMA user_version").get().user_version, 3);
+    assert.equal(handle.db.prepare("SELECT count(*) AS count FROM sqlite_master WHERE name='old_chunks'").get().count, 0);
+    indexer.requestSync("test migration");
+    for (let attempt = 0; ; attempt++) {
+      const status = indexer.getIndexStatus();
+      if (status.lastRunAt && status.state === "idle" && !status.stale) break;
+      if (attempt > 200) throw new Error("migration index did not settle");
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    const result = rankedSearch({ agentIds: ["old"], query: "重试", mode: "ranked", regex: false, caseSensitive: false, perAgentLimit: 3 }, handle, new Map());
+    assert.deepEqual(result.matches.map(match => match.agentId), ["old"]);
+    assert.equal(result.matches[0].snippets[0].match, "重试");
+  } finally {
+    await stop?.();
+    for (const [key, value] of Object.entries(previous)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+    await rm(root, { recursive: true, force: true });
+  }
 });

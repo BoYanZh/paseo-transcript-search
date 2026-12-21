@@ -78,9 +78,28 @@ function rankedWords(query: string): RankedWords | null {
 
 /** One word at a token start: CJK characters match anywhere without swallowing adjacent CJK text. */
 function wordSource(word: string, { letter, nonCjkLetter, startsWithCjk, endsWithCjk, split }: RankedWords): string {
-  const prefix = startsWithCjk.test(word) ? "" : `(?<!${nonCjkLetter})`;
-  const suffix = endsWithCjk.test(word) ? "" : `${nonCjkLetter}*`;
-  return `${prefix}${word.split(split).filter(Boolean).map(escapeRegExp).join(`(?:(?!${letter}).)+`)}${suffix}`;
+  const tokens: string[] = [];
+  for (const part of word.split(split).filter(Boolean)) {
+    let run = "";
+    for (const char of part) {
+      if (startsWithCjk.test(char)) {
+        if (run) { tokens.push(run); run = ""; }
+        tokens.push(char);
+      } else run += char;
+    }
+    if (run) tokens.push(run);
+  }
+  if (tokens.length === 0) return "(?!)";
+  const prefix = startsWithCjk.test(tokens[0]!) ? "" : `(?<!${nonCjkLetter})`;
+  const suffix = endsWithCjk.test(tokens[tokens.length - 1]!) ? "" : `${nonCjkLetter}*`;
+  const source = tokens.map((token, index) => {
+    if (index === 0) return escapeRegExp(token);
+    // FTS indexes each CJK character separately even when no separator was written. A phrase
+    // therefore accepts real spaces/punctuation here too; Latin runs still need a separator.
+    const optional = endsWithCjk.test(tokens[index - 1]!) || startsWithCjk.test(token);
+    return `(?:(?!${letter})[\\s\\S])${optional ? "*" : "+"}${escapeRegExp(token)}`;
+  }).join("");
+  return `${prefix}${source}${suffix}`;
 }
 
 function wordRegExp(sources: string[], words: string[], ranked: RankedWords, global: boolean): RegExp {
