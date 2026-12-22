@@ -56,8 +56,13 @@ export function useHistorySearch(hosts: readonly SearchHost[], options: SearchOp
     },
     enabled,
     staleTime: 60_000,
-    // grep stood in while the index was empty: ask again until the ranked answer is there.
-    refetchInterval: (query: { state: { data?: { fallback?: string } } }) => (query.state.data?.fallback === "index-empty" ? 3_000 : false),
+    // Re-query while the index is empty or catching up so newly indexed turns appear without a manual refresh.
+    refetchInterval: (query: { state: { data?: { fallback?: string; index?: { available?: boolean; state?: string; stale?: boolean } } } }) => {
+      const data = query.state.data;
+      if (data?.fallback === "index-empty") return 3_000;
+      if (data?.index?.available && (data.index.state !== "idle" || data.index.stale)) return 3_000;
+      return false;
+    },
     retry: 1,
     retryDelay: 1_000,
   })) });

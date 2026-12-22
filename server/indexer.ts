@@ -129,6 +129,7 @@ let rerunRequested = false;
 let stopping = false;
 let timer: NodeJS.Timeout | null = null;
 let lastRunStartedAt = 0;
+let lastRunFinishedAt = 0;
 let lastRunAt: string | null = null;
 let lastError: string | null = null;
 /** No run has answered the latest request yet. */
@@ -237,6 +238,52 @@ export function markIndexStale(): void {
   stale = true;
 }
 
+/**
+ * Asks for a sync when the index is already marked stale or the throttle interval has elapsed since
+ * the last run finished. Calls inside the cooldown window stay quiet so repeated queries do not
+ * flip `stale` back to true or schedule an unnecessary deferred run.
+ */
+export function syncIfDue(reason: string, options: { open?: boolean } = {}): boolean {
+  if (stopping) return false;
+  if (options.open === false && !opened) return false;
+  if (!opened) getIndexHandle();
+  if (!handle) return false;
+  if (stale) {
+    requestSync(reason);
+    return true;
+  }
+  if (running || Date.now() - lastRunFinishedAt < MIN_INTERVAL_MS) return false;
+  requestSync(reason);
+  return true;
+}
+
+/**
+ * Waits briefly for an active sync run to finish, so a ranked search that triggered an incremental
+ * catch-up can answer from the updated rows on the first try without blocking on large rebuilds.
+ */
+export async function waitForSync(timeoutMs: number, signal?: AbortSignal): Promise<void> {
+  const current = running;
+  if (!current || timeoutMs <= 0 || signal?.aborted) return;
+  let timerId: NodeJS.Timeout | null = null;
+  let onAbort: (() => void) | null = null;
+  try {
+    await Promise.race([
+      current,
+      new Promise<void>((resolve) => {
+        timerId = setTimeout(resolve, timeoutMs);
+        timerId.unref();
+        if (signal) {
+          onAbort = resolve;
+          signal.addEventListener("abort", resolve, { once: true });
+        }
+      }),
+    ]);
+  } finally {
+    if (timerId) clearTimeout(timerId);
+    if (signal && onAbort) signal.removeEventListener("abort", onAbort);
+  }
+}
+
 /** Asks for a sync; coalesced with a run in progress and throttled to one per interval. */
 export function requestSync(reason: string): void {
   if (stopping) return;
@@ -267,7 +314,8 @@ export function requestSync(reason: string): void {
     .finally(() => {
       running = null;
       state = handle ? "idle" : "unavailable";
-      lastRunAt = new Date().toISOString();
+      lastRunFinishedAt = Date.now();
+      lastRunAt = new Date(lastRunFinishedAt).toISOString();
       if (rerunRequested && !stopping) {
         rerunRequested = false;
         requestSync("rerun");

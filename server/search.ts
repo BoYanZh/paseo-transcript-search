@@ -6,7 +6,7 @@ import type { Readable } from "node:stream";
 import type { RpcInput, RpcOutput } from "@getpaseo/plugin";
 import type { AgentMatch, SearchError, Snippet, SnippetRole, searchHistory } from "../shared/contracts";
 import { type AgentRecord, loadAgentRecords } from "./census";
-import { getIndexHandle, getIndexStatus, requestSync } from "./indexer";
+import { getIndexHandle, getIndexStatus, requestSync, syncIfDue, waitForSync } from "./indexer";
 import { rankedSearch } from "./ranked-search";
 import { PARSE_CAP, type SnippetSource, buildLocator, extractSnippet } from "./snippets";
 import { type TranscriptFile, resolveTranscripts, transcriptFileName } from "./transcripts";
@@ -43,6 +43,8 @@ const PER_FILE_MAX = 20;
 const ARGV_CHUNK_BYTES = process.platform === "win32" ? 24_000 : 100_000;
 const MAX_ACTIVE = 2;
 const STDERR_CAP = 4_000;
+/** How long a ranked search waits for an active incremental sync before answering from current rows. */
+const SYNC_WAIT_MS = 1_000;
 
 const ROLE_RANK: Record<SnippetRole, number> = { user: 0, assistant: 1, tool: 2, other: 3 };
 /** A hit inside what was said beats one that only sits in the record's JSON fields, whoever said it. */
@@ -127,7 +129,8 @@ async function dispatch(input: SearchInput, signal: AbortSignal): Promise<Search
     requestSync("search");
     return { ...(await execute(input, signal)), mode: "regex", fallback: "index-empty", index: getIndexStatus() };
   }
-  if (status.stale) requestSync("search");
+  syncIfDue("search");
+  await waitForSync(SYNC_WAIT_MS, signal);
   const records = new Map((await loadAgentRecords()).map((record) => [record.id, record] as const));
   if (signal.aborted) {
     return emptyResult({ error: { code: "superseded", message: "A newer search replaced this one." } });

@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { build } from "esbuild";
 import { createRequire } from "node:module";
-import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { appendFile, mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 const require = createRequire(import.meta.url);
 async function load(entry) {
@@ -173,4 +175,83 @@ test("sidebar routes exist at installation mount and an old read cannot undo a s
     assert.deepEqual(opened, { screenId: "search", params: { q: "retries", from: "agent-7" } }, "/recall names the session it was typed in, so a match can be attached back to it");
     assert.equal(sources[0].search.name, "transcript-search.attach-search");
   } finally { cleanup(); }
+});
+
+test("ranked search and history refreshes sync new transcript lines once the throttle interval elapses", async () => {
+  const root = await mkdtemp(join(tmpdir(), "paseo-sync-test-"));
+  const keys = ["PASEO_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "PASEO_AGENTS_HISTORY_DB"];
+  const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  process.env.PASEO_HOME = join(root, "paseo");
+  process.env.CLAUDE_CONFIG_DIR = join(root, "claude");
+  process.env.CODEX_HOME = join(root, "codex");
+  process.env.PASEO_AGENTS_HISTORY_DB = join(root, "index", "search.sqlite");
+  const json = async (file, value) => { await mkdir(join(file, ".."), { recursive: true }); await writeFile(file, JSON.stringify(value)); };
+  const transcriptPath = join(process.env.CLAUDE_CONFIG_DIR, "projects", "-fixture", "active.jsonl");
+  const realNow = Date.now;
+  let clockOffset = 0;
+  Date.now = () => realNow() + clockOffset;
+  let cleanup;
+  try {
+    await json(join(process.env.PASEO_HOME, "agents", "bucket", "active.json"), {
+      id: "active", provider: "claude", cwd: "/fixture", workspaceId: "workspace-1",
+      title: "Active", createdAt: "2026-10-01T00:00:00Z", lastStatus: "idle",
+      persistence: { sessionId: "active" },
+    });
+    await json(join(process.env.PASEO_HOME, "projects", "projects.json"), []);
+    await json(join(process.env.PASEO_HOME, "projects", "workspaces.json"), [{ workspaceId: "workspace-1", cwd: "/fixture" }]);
+    await mkdir(join(transcriptPath, ".."), { recursive: true });
+    await writeFile(transcriptPath, JSON.stringify({ type: "user", message: { role: "user", content: "initial alpaca turn" } }) + "\n");
+
+    const handlers = new Map();
+    const server = await load("index.server.ts");
+    cleanup = server.default({ before() { return () => {}; }, registerSettings() { return {
+      read: async () => ({ status: "ready", revision: "fixture", values: { showSidebar: true } }),
+      subscribe() { return () => {}; },
+    }; }, handle(contract, callback) { handlers.set(contract.name, { contract, callback }); } });
+    const invoke = async (name, input) => {
+      const { contract, callback } = handlers.get(name);
+      return contract.output.parse(await callback(contract.input.parse(input), {}));
+    };
+    const waitSettled = async () => {
+      for (let attempt = 0; attempt < 200; attempt++) {
+        const current = await invoke("agents-history.index-status", {});
+        if (current.lastRunAt && current.state === "idle" && !current.stale) return current;
+        await delay(25);
+      }
+      throw new Error("the index did not settle");
+    };
+
+    // Listing history before ranked search never opens or creates the index.
+    await invoke("agents-history.list", {});
+    assert.equal(existsSync(process.env.PASEO_AGENTS_HISTORY_DB), false);
+
+    // Initial ranked search opens and builds the index.
+    await invoke("agents-history.search", { query: "alpaca", mode: "ranked", agentIds: ["active"] });
+    await waitSettled();
+
+    // A follow-up search within the cooldown window stays idle and does not mark the index stale.
+    const withinCooldown = await invoke("agents-history.search", { query: "alpaca", mode: "ranked", agentIds: ["active"] });
+    assert.deepEqual(withinCooldown.matches.map((match) => match.agentId), ["active"]);
+    assert.equal(withinCooldown.index?.stale, false);
+
+    // Append a new turn and advance past the throttle interval: ranked search syncs and finds it on the first call.
+    await appendFile(transcriptPath, JSON.stringify({ type: "assistant", message: { role: "assistant", content: "follow-up narwhal reply" } }) + "\n");
+    clockOffset += 20_000;
+    const afterSearchSync = await invoke("agents-history.search", { query: "narwhal", mode: "ranked", agentIds: ["active"] });
+    assert.deepEqual(afterSearchSync.matches.map((match) => match.agentId), ["active"]);
+    assert.equal(afterSearchSync.index?.stale, false);
+
+    // Append another turn and advance again: refreshing history refreshes the open index before the user searches.
+    await appendFile(transcriptPath, JSON.stringify({ type: "assistant", message: { role: "assistant", content: "later quokka reply" } }) + "\n");
+    clockOffset += 20_000;
+    await invoke("agents-history.list", {});
+    await waitSettled();
+    const afterListSync = await invoke("agents-history.search", { query: "quokka", mode: "ranked", agentIds: ["active"] });
+    assert.deepEqual(afterListSync.matches.map((match) => match.agentId), ["active"]);
+  } finally {
+    Date.now = realNow;
+    await cleanup?.();
+    for (const [key, value] of Object.entries(previous)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+    await rm(root, { recursive: true, force: true });
+  }
 });
