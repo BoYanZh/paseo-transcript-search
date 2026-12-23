@@ -3,7 +3,7 @@ import { contributeAgentTools } from "./server/native-tools";
 import { displayFeed, displayPreferences } from "./shared/display";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { buildCensus, clearCensusCaches, setHideHelperAgents } from "./server/census";
-import { getIndexStatus, markIndexStale, stopIndexer } from "./server/indexer";
+import { getIndexStatus, markIndexStale, stopIndexer, syncIfDue } from "./server/indexer";
 import { abortAllSearches, runSearch } from "./server/search";
 import { clearTranscriptCaches } from "./server/transcripts";
 import { attachItem, attachSearch, hostIdentity, indexStatus, listHistory, readExcerpt, restoreAgent, searchHistory } from "./shared/contracts";
@@ -37,7 +37,8 @@ export default function contribute(server: PluginServerContext) {
   });
   server.handle(listHistory, async () => {
     const census = await buildCensus();
-    // Literal search needs no index. Ranked search requests its own sync on demand.
+    // Literal search needs no index; only refresh one that ranked search already opened.
+    syncIfDue("list", { open: false });
     return census;
   });
   server.handle(searchHistory, (input) => runSearch(input));

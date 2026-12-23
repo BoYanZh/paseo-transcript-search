@@ -9,7 +9,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # Keep macOS coverage when the arm64 hosted pool cannot acquire a runner.
+        os: [ubuntu-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
     env:
       TZ: America/New_York
