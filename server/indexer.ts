@@ -19,7 +19,7 @@ import { type TranscriptFile, resolveTranscripts } from "./transcripts";
 
 /**
  * Keeps the search index in step with the transcripts. It runs only when asked: when the history
- * surface loads or refreshes its census, and when a ranked search finds the index stale. There
+ * surface loads or refreshes its census, and when a ranked search needs an incremental catch-up. There
  * is no watcher and no timer while nothing is looking.
  *
  * Transcripts are append-only JSONL, so each file remembers how many bytes were consumed and a

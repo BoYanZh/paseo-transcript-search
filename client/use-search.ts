@@ -4,9 +4,11 @@ import { type AgentMatch, DEFAULT_PER_AGENT_LIMIT, type SearchMode, searchHistor
 import { hostKey, mergeSearch, scopeSearch, sourceKey } from "../shared/host-model";
 import { searchAll } from "../shared/search-all";
 import { rpcForHost, type SearchHost } from "./federation";
+import { useAppVisible } from "./use-app-visible";
 
 /** Short enough to feel live, long enough not to start a grep per keystroke. */
 const DEBOUNCE_MS = 250;
+const IDLE_REFETCH_MS = 30_000;
 export const MIN_QUERY_LENGTH = 2;
 export function searchQueryKey(hostId: string) { return ["agents-history", "search", hostId] as const; }
 export function isSearchable(query: string): boolean { return query.trim().length >= MIN_QUERY_LENGTH; }
@@ -31,6 +33,7 @@ export interface SearchOptions {
 }
 
 export function useHistorySearch(hosts: readonly SearchHost[], options: SearchOptions) {
+  const visible = useAppVisible();
   const clientKey = useRef(`${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`).current;
   const [debouncedQuery, setDebouncedQuery] = useState(options.query);
   useEffect(() => {
@@ -54,13 +57,15 @@ export function useHistorySearch(hosts: readonly SearchHost[], options: SearchOp
       if (result.error?.code === "busy" || result.error?.code === "superseded") throw new Error(result.error.message);
       return scopeSearch(host.serverId, result);
     },
-    enabled,
-    staleTime: 60_000,
-    // Re-query while the index is empty or catching up so newly indexed turns appear without a manual refresh.
+    enabled: enabled && visible,
+    staleTime: IDLE_REFETCH_MS,
+    // Catch up quickly, then keep a visible query fresh as more turns are written.
     refetchInterval: (query: { state: { data?: { fallback?: string; index?: { available?: boolean; state?: string; stale?: boolean } } } }) => {
+      if (!enabled || !visible || options.mode !== "ranked") return false;
       const data = query.state.data;
       if (data?.fallback === "index-empty") return 3_000;
       if (data?.index?.available && (data.index.state !== "idle" || data.index.stale)) return 3_000;
+      if (data?.index?.available) return IDLE_REFETCH_MS;
       return false;
     },
     retry: 1,
