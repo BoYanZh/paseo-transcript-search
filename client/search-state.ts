@@ -7,6 +7,7 @@ import { SNIPPETS_SHOWN } from "./results";
 import { useHistory } from "./use-history";
 import { useIndexStatus } from "./use-index-status";
 import { isSearchable, useHistorySearch } from "./use-search";
+import { selectedHistoryHosts } from "./history-load-state";
 
 /**
  * Filters, host choice and the selected line survive leaving the screen and coming back (it
@@ -31,6 +32,7 @@ export function useSearchState(initialQuery: string | undefined, nowMs: number) 
   const history = useHistory();
   const rows = history.rows;
   const hostScope = useCallback((hostId: string | undefined) => hostIds.size === 0 || (hostId !== undefined && hostIds.has(hostId)), [hostIds]);
+  const pendingHosts = useMemo(() => selectedHistoryHosts(history.pendingHosts, hostIds), [history.pendingHosts, hostIds]);
 
   const options = useMemo(() => {
     const providers: DropdownOption[] = [...countByProvider(rows).entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([id, count]) => ({ id, label: providerLabel(id), icon: "Bot", count }));
@@ -89,7 +91,8 @@ export function useSearchState(initialQuery: string | undefined, nowMs: number) 
     /** How to mark a result's lines: the way its host matched them. */
     highlightFor: highlightOf,
     shownQuery: shown?.query ?? null, scopeSessions, searchableSessions: agentIds.length, unsearchable, regexError,
-    scopeHostLabels: searchHosts.map((host) => host.label),
+    scopeHostLabels: [...searchHosts, ...pendingHosts].map((host) => host.label),
+    pendingHistoryHosts: pendingHosts,
     reset: () => { setFilters(EMPTY_FILTERS); setHostIds(new Set()); },
   };
 }

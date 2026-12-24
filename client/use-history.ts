@@ -4,6 +4,7 @@ import { useSyncExternalStore } from "react";
 import { listHistory } from "../shared/contracts";
 import { scopeHistory } from "../shared/host-model";
 import { federation, hostAvailability, rpcForHost } from "./federation";
+import { pendingHistoryHosts } from "./history-load-state";
 
 /** A host whose history is missing or old, and why. */
 export interface HostIssue { id: string; label: string; kind: "offline" | "connecting" | "missing-plugin" | "failed" | "stale"; message?: string }
@@ -33,6 +34,7 @@ export function useHistory() {
   })) });
   const scoped = queries.flatMap((query, index) => query.data ? [scopeHistory(ready[index], query.data)] : []);
   const successfulHosts = ready.filter((_, index) => Boolean(queries[index].data));
+  const pendingHosts = pendingHistoryHosts(ready, queries);
   const issues: HostIssue[] = hosts.flatMap((host): HostIssue[] => {
     if (host.status !== "online") return [{ id: host.serverId, label: host.label, kind: host.status === "connecting" ? "connecting" : "offline" }];
     if (!host.ready) return [{ id: host.serverId, label: host.label, kind: "missing-plugin" }];
@@ -42,7 +44,7 @@ export function useHistory() {
   });
   const warnings = issues.map(describeIssue);
   return {
-    hosts, successfulHosts, warnings, issues,
+    hosts, successfulHosts, pendingHosts, warnings, issues,
     data: { projects: scoped.flatMap(item => item.data.projects) },
     rows: scoped.flatMap(item => item.rows).sort((a, b) => b.lastActivityMs - a.lastActivityMs || a.id.localeCompare(b.id)),
     isPending: ready.length > 0 && queries.every(query => query.isPending),

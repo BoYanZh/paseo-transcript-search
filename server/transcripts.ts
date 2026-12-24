@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
 import type { TranscriptReason } from "../shared/contracts";
 import type { AgentRecord } from "./census";
-import { resolveOpencodeTranscript, clearOpencodeCaches } from "./opencode";
+import { opencodeTranscriptKey, resolveOpencodeTranscript, clearOpencodeCaches } from "./opencode";
 import { PARSE_CAP } from "./snippets";
 
 /**
@@ -272,10 +272,10 @@ async function resolveCodex(record: AgentRecord): Promise<SessionResolution> {
  * for one session is exported to a JSONL cache file first. The cache lives in
  * the plugin's own data directory; OpenCode's is only read.
  */
-async function resolveOpencode(record: AgentRecord): Promise<SessionResolution> {
+async function resolveOpencode(record: AgentRecord, listOnly = false): Promise<SessionResolution> {
   const sessionId = record.persistence?.sessionId ?? record.persistence?.nativeHandle ?? null;
   if (!sessionId) return { files: [], reason: "no-session" };
-  const path = await resolveOpencodeTranscript(sessionId);
+  const path = await (listOnly ? opencodeTranscriptKey(sessionId) : resolveOpencodeTranscript(sessionId));
   if (!path) return { files: [], reason: "file-missing" };
   return { files: [{ path, kind: "main", rewritten: true }] };
 }
@@ -495,7 +495,7 @@ function resolutionKey(record: AgentRecord): string {
 
 async function resolveSession(record: AgentRecord, cacheId: string): Promise<SessionResolution> {
   // The export behind an OpenCode path goes stale with the database, not with the path, so each
-  // resolution refreshes it (cheap when nothing changed; `opencode.ts` caches the location).
+  // resolution checks SQLite for commits before reusing a cached fingerprint.
   if (record.provider === "opencode") return resolveOpencode(record);
   const key = resolutionKey(record);
   const cached = resolutions.get(cacheId);
@@ -521,13 +521,24 @@ function sessionsOf(record: AgentRecord): AgentRecord[] {
   return [record, ...previous.reverse()];
 }
 
-export async function resolveTranscripts(record: AgentRecord): Promise<TranscriptResolution> {
+export async function transcriptAvailability(record: AgentRecord) {
+  const { files, reason } = await collectTranscripts(record, true);
+  return { searchable: files.length > 0, ...(reason ? { reason } : {}), fileCount: files.length };
+}
+
+export function resolveTranscripts(record: AgentRecord): Promise<TranscriptResolution> {
+  return collectTranscripts(record, false);
+}
+
+async function collectTranscripts(record: AgentRecord, listOnly: boolean): Promise<TranscriptResolution> {
   const files: TranscriptFile[] = [];
   const seen = new Set<string>();
   let reason: TranscriptReason | undefined;
   const sessions = sessionsOf(record);
   for (const [index, session] of sessions.entries()) {
-    const resolved = await resolveSession(session, index === 0 ? record.id : `${record.id}#${resolutionKey(session)}`);
+    const resolved = listOnly && session.provider === "opencode"
+      ? await resolveOpencode(session, true)
+      : await resolveSession(session, index === 0 ? record.id : `${record.id}#${resolutionKey(session)}`);
     if (index === 0) reason = resolved.reason;
     for (const file of resolved.files) {
       if (seen.has(file.path)) continue;

@@ -27,7 +27,7 @@ const call = (name, args) => ({ name, args });
 const spawned = (...ids) => generic(`Created At: ${AT}\nCreated the following subagent:\n${ids.map((id) => JSON.stringify({ conversationId: id, logAbsoluteUri: "file:///fixture" }, null, 2)).join("\n")}`);
 const jsonl = (records) => records.map((record) => `${JSON.stringify(record)}\n`).join("");
 
-const KEYS = ["HOME", "PASEO_HOME", "ANTIGRAVITY_CLI_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "PASEO_AGENTS_HISTORY_DB", "PASEO_SERVER_ID"];
+const KEYS = ["HOME", "USERPROFILE", "PASEO_HOME", "ANTIGRAVITY_CLI_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "PASEO_AGENTS_HISTORY_DB", "PASEO_SERVER_ID"];
 
 /** Every directory a provider or Paseo reads is inside one temporary root. */
 async function isolated(run) {
@@ -35,6 +35,7 @@ async function isolated(run) {
   const previous = Object.fromEntries(KEYS.map((key) => [key, process.env[key]]));
   for (const key of KEYS) delete process.env[key];
   process.env.HOME = join(root, "home");
+  if (process.platform === "win32") process.env.USERPROFILE = process.env.HOME;
   process.env.PASEO_HOME = join(root, "paseo");
   process.env.ANTIGRAVITY_CLI_HOME = join(root, "agy");
   const log = async (home, id, records, name = "transcript.jsonl") => {

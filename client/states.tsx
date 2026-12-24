@@ -43,7 +43,10 @@ export function StatusLine({ theme, sessions, hosts, query, searching, results, 
   const c = theme.colors;
   const t = text(c);
   const multi = hostStates.length + issues.length > 1;
-  const sentence = query === null
+  const loadingHosts = hostStates.filter((host) => host.state === "loading").map((host) => host.label);
+  const sentence = loadingHosts.length > 0 && results === 0
+    ? `Loading sessions from ${hostNames(loadingHosts)}…`
+    : query === null
     ? `${pluralize(sessions, "session")} on ${hostNames(hosts)}`
     : searching && results === 0
       ? `Searching ${pluralize(sessions, "session")} on ${hostNames(hosts)}…`
@@ -51,7 +54,7 @@ export function StatusLine({ theme, sessions, hosts, query, searching, results, 
   return <View style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 28 }}>
     <View style={{ flex: 1, flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 8, rowGap: 4, minWidth: 0 }}>
       <Text accessibilityRole="summary" accessibilityLiveRegion="polite" style={[t.meta, { color: c.foreground, flexShrink: 1 }]} numberOfLines={2}>{sentence}</Text>
-      {query !== null && multi ? hostStates.map((host) => <HostCount key={host.id} host={host} theme={theme} />) : null}
+      {query !== null && (multi || loadingHosts.length > 0) ? hostStates.map((host) => <HostCount key={host.id} host={host} theme={theme} />) : null}
       {multi ? issues.map((issue) => <Chip key={issue.id} theme={theme} icon="TriangleAlert" color={c.statusWarning} label={`${issue.label} ${ISSUE_CHIPS[issue.kind]}`} />) : null}
       {query !== null && unsearchable > 0 ? <Text style={t.small}>{pluralize(unsearchable, "session")} without a transcript</Text> : null}
       {note ? <Text style={t.small}>{note}</Text> : null}
@@ -63,10 +66,11 @@ export function StatusLine({ theme, sessions, hosts, query, searching, results, 
 
 function HostCount({ host, theme }: { host: HostSearchState; theme: Theme }) {
   const c = theme.colors;
-  if (host.state === "searching") {
+  if (host.state === "searching" || host.state === "loading") {
+    const label = host.state === "loading" ? `Loading ${host.label}` : `Searching ${host.label}`;
     return <View style={{ flexDirection: "row", alignItems: "center", gap: 5, paddingHorizontal: 6, borderRadius: 999, backgroundColor: tint(c.foregroundMuted, c) }}>
-      <Spinner color={c.foregroundMuted} size={10} label={`Searching ${host.label}`} />
-      <Text style={{ color: c.foregroundMuted, fontSize: 11, lineHeight: 16, fontWeight: "600" }}>{host.label}</Text>
+      <Spinner color={c.foregroundMuted} size={10} label={label} />
+      <Text style={{ color: c.foregroundMuted, fontSize: 11, lineHeight: 16, fontWeight: "600" }}>{label}</Text>
     </View>;
   }
   if (host.state === "failed") return <Chip theme={theme} icon="TriangleAlert" color={c.statusWarning} label={`${host.label} failed`} />;

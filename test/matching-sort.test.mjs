@@ -208,7 +208,7 @@ test("the search screen asks the same engine for either sort and groups what it 
   const { EMPTY_FILTERS } = await load("shared/model.ts");
   const useSearchState = await loadSearchState();
   const hosts = [["dev-box", 0, undefined, "regex"], ["laptop", 1, 9, "ranked"]];
-  const history = { rows: [], successfulHosts: [], hosts: [], data: { projects: [] }, issues: [] };
+  const history = { rows: [], successfulHosts: [], pendingHosts: [], hosts: [], data: { projects: [] }, issues: [] };
   const answers = [];
   for (const [id, days, score, mode] of hosts) {
     history.rows.push(...scopeHistory({ serverId: id, label: id }, census([agent("session", "needle work", days)])).rows);

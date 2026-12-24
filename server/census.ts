@@ -12,7 +12,7 @@ import type {
 } from "../shared/contracts";
 import { AGENT_STATUSES } from "../shared/contracts";
 import { paseoHome } from "./paseo-home";
-import { resolveTranscripts } from "./transcripts";
+import { transcriptAvailability } from "./transcripts";
 
 /**
  * The plugin SDK lists only live workspaces and cannot see archived ones, so the census comes
@@ -359,7 +359,6 @@ export async function buildCensus(): Promise<RpcOutput<typeof listHistory>> {
 
   const agents = await mapWithConcurrency(agentRecords, RESOLVE_CONCURRENCY, async (record) => {
     const workspaceId = resolveWorkspace(record, lookup)?.workspaceId ?? null;
-    const resolution = await resolveTranscripts(record);
     const summary: AgentSummary = {
       id: record.id,
       workspaceId,
@@ -370,11 +369,7 @@ export async function buildCensus(): Promise<RpcOutput<typeof listHistory>> {
       createdAt: record.createdAt,
       lastActivityAt: record.lastActivityAt ?? record.updatedAt ?? null,
       model: record.config?.model ?? record.runtimeInfo?.model ?? null,
-      transcript: {
-        searchable: resolution.files.length > 0,
-        ...(resolution.reason ? { reason: resolution.reason } : {}),
-        fileCount: resolution.files.length,
-      },
+      transcript: await transcriptAvailability(record),
     };
     return summary;
   });

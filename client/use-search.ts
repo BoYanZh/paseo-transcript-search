@@ -16,7 +16,7 @@ export function isSearchable(query: string): boolean { return query.trim().lengt
 /** How one host's part of a search went. `partial` hit the output cap; results are incomplete. */
 export interface HostSearchState {
   id: string; label: string;
-  state: "searching" | "done" | "partial" | "failed";
+  state: "loading" | "searching" | "done" | "partial" | "failed";
   /** Sessions with a match on this host. */
   count: number;
   /** Sessions asked about on this host. */
