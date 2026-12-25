@@ -3,7 +3,7 @@ import test from "node:test";
 import { build } from "esbuild";
 import { createRequire } from "node:module";
 import { DatabaseSync } from "node:sqlite";
-import { mkdtemp, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -284,6 +284,67 @@ test("unchanged OpenCode lookups skip row scans, but WAL edits and missing expor
     DatabaseSync.prototype.prepare = prepare;
     await f.close();
   }
+});
+
+test("availability checks provider-switch history without reading or exporting message rows", async () => {
+  const f = await fixture();
+  const prepare = DatabaseSync.prototype.prepare;
+  let clear, scans = 0;
+  try {
+    v2(f.database()).session("ses_current").message("ses_current", "msg_1", 1, "user", { text: "current prompt" })
+      .session("ses_previous").message("ses_previous", "msg_2", 1, "user", { text: "previous prompt" });
+    const transcripts = await load("server/transcripts.ts");
+    clear = transcripts.clearTranscriptCaches;
+    DatabaseSync.prototype.prepare = function(sql) {
+      if (/FROM session_(message|part)/.test(sql)) scans++;
+      return prepare.call(this, sql);
+    };
+    const record = { id: "switched", provider: "opencode", cwd: "/fixture", persistence: { sessionId: "ses_current" },
+      previousSessions: [{ provider: "opencode", sessionId: "ses_previous" }] };
+    assert.deepEqual(await transcripts.transcriptAvailability(record), { searchable: true, fileCount: 2 });
+    assert.equal(scans, 0, "availability never scans transcript content");
+    await assert.rejects(stat(f.cacheDir));
+    const { files } = await transcripts.resolveTranscripts(record);
+    assert.equal(files.length, 2);
+    assert.ok(scans > 0, "a content consumer resolves and exports both sessions");
+    assert.deepEqual(await said(files[1].path), ["user: previous prompt"]);
+  } finally { DatabaseSync.prototype.prepare = prepare; clear?.(); await f.close(); }
+});
+
+test("database replacement and session deletion invalidate a verified export", { skip: process.platform === "win32" && "Windows cannot replace an open SQLite file" }, async () => {
+  const f = await fixture();
+  try {
+    const before = f.database();
+    v2(before).session("ses_replace").message("ses_replace", "msg_1", 1, "user", { text: "before replacement" });
+    const { resolveOpencodeTranscript } = await load("server/opencode.ts");
+    const resolve = () => resolveOpencodeTranscript("ses_replace");
+    assert.deepEqual(await said(await resolve()), ["user: before replacement"]);
+    const replacement = f.database("replacement.db");
+    v2(replacement).session("ses_replace").message("ses_replace", "msg_1", 1, "user", { text: "after replacement" });
+    replacement.close(); before.close();
+    await rename(join(f.root, "data/opencode/replacement.db"), join(f.root, "data/opencode/opencode.db"));
+    assert.deepEqual(await said(await resolve()), ["user: after replacement"]);
+    f.database().exec("DELETE FROM session_v2");
+    assert.equal(await resolve(), null, "a cached fingerprint cannot keep a deleted session searchable");
+  } finally { await f.close(); }
+});
+
+test("an unavailable data_version falls back to row verification", async () => {
+  const f = await fixture();
+  const prepare = DatabaseSync.prototype.prepare;
+  try {
+    const db = f.database();
+    v2(db).session("ses_fallback").message("ses_fallback", "msg_1", 1, "user", { text: "draft" });
+    const { resolveOpencodeTranscript } = await load("server/opencode.ts");
+    DatabaseSync.prototype.prepare = function(sql) {
+      if (sql === "PRAGMA data_version") throw new Error("Synthetic unavailable version probe");
+      return prepare.call(this, sql);
+    };
+    const resolve = () => resolveOpencodeTranscript("ses_fallback");
+    assert.deepEqual(await said(await resolve()), ["user: draft"]);
+    db.prepare("UPDATE session_message SET data = ?").run(JSON.stringify({ text: "ready" }));
+    assert.deepEqual(await said(await resolve()), ["user: ready"]);
+  } finally { DatabaseSync.prototype.prepare = prepare; await f.close(); }
 });
 
 test("a change to nothing searchable keeps the export file as it was", async () => {
